@@ -1,39 +1,252 @@
-import React, { useEffect, useState } from 'react'
-import { supabase } from '../lib/supabase'
+import React, { useEffect, useMemo, useState } from "react";
+import { createClient, SupabaseClient } from "@supabase/supabase-js";
 
-export default function Home() {
-  const [status, setStatus] = useState<'loading' | 'connected' | 'error'>('loading')
-  const [message, setMessage] = useState('A testar ligação ao Supabase...')
+type NetworkMode = "auto" | "online" | "offline";
+type SyncStatus = "pending" | "synced" | "error";
+type TabKey = "operacao" | "estudio" | "matriz";
 
-  useEffect(() => {
-    async function checkSupabase() {
-      try {
-        const { error } = await supabase.auth.getSession()
-        if (error) {
-          setStatus('error')
-          setMessage(`Erro na ligação: ${error.message}`)
-          return
-        }
-        setStatus('connected')
-        setMessage('Ligado ao Supabase com sucesso!')
-      } catch (err) {
-        setStatus('error')
-        setMessage('Falha inesperada ao contactar o Supabase.')
+interface RegistoPayload {
+  client_id: string;
+  titulo: string;
+  descricao: string;
+  updated_at: string;
+}
+
+interface FilaItem extends RegistoPayload {
+  status: SyncStatus;
+  lastError?: string;
+  tentativas?: number;
+}
+
+interface RegistoRemoto extends RegistoPayload {
+  id?: string | number;
+}
+
+interface PlanoLocal {
+  id: string;
+  briefing: string;
+  resultado: string;
+  origem: "api" | "local";
+  created_at: string;
+}
+
+const DB_NAME = "xproiatec_db";
+const STORE_NAME = "fila_registos";
+const TABLE_NAME = "registos";
+const PLANS_STORAGE_KEY = "xproiatec_planos_v1";
+
+const SOCIAL_LINKS = [
+  { id: "meta-ads", label: "Meta Ads", url: "https://business.facebook.com/" },
+  { id: "google-ads", label: "Google Ads", url: "https://ads.google.com/ups/routing?source=206&subid=xs-ip-gemini-adlt" },
+  { id: "whatsapp", label: "WhatsApp", url: "https://wa.me/" },
+  { id: "instagram", label: "Instagram", url: "https://www.instagram.com/" },
+];
+
+const ROADMAP_MODULES = [
+  { nome: "Matriz privada & RLS owner-only", status: "Em validação" },
+  { nome: "Inteligência Central & versionamento", status: "Fundação" },
+  { nome: "Chat IA (/chat) + chat humano", status: "Parcial" },
+  { nome: "Fábrica / sandbox & filiais isoladas", status: "Planejado" },
+  { nome: "Deploy web (Vercel) & lojas", status: "Em curso" },
+];
+
+function createSupabaseSafe(): SupabaseClient | null {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() ?? "";
+  const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ?? "";
+  if (!url || !key) return null;
+  try {
+    return createClient(url, key, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+  } catch {
+    return null;
+  }
+}
+
+function openDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === "undefined") {
+      reject(new Error("IndexedDB indisponível neste navegador."));
+      return;
+    }
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_NAME)) {
+        db.createObjectStore(STORE_NAME, { keyPath: "client_id" });
       }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error ?? new Error("Falha ao abrir IndexedDB."));
+  });
+}
+
+async function putFilaItem(item: FilaItem): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(STORE_NAME, "readwrite");
+  tx.objectStore(STORE_NAME).put(item);
+  await new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+async function getAllFilaItems(): Promise<FilaItem[]> {
+  const db = await openDb();
+  const tx = db.transaction(STORE_NAME, "readonly");
+  const req = tx.objectStore(STORE_NAME).getAll();
+  return new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve((req.result as FilaItem[]) ?? []);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function deleteFilaItem(client_id: string): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(STORE_NAME, "readwrite");
+  tx.objectStore(STORE_NAME).delete(client_id);
+  await new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+function generateClientId(prefix = "cli"): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function loadPlanosLocal(): PlanoLocal[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(PLANS_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as PlanoLocal[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePlanosLocal(planos: PlanoLocal[]) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(PLANS_STORAGE_KEY, JSON.stringify(planos.slice(0, 20)));
+  } catch {
+    // Ignora se o storage estiver cheio
+  }
+}
+
+export default function XproiatecHome() {
+  const supabase = useMemo(() => createSupabaseSafe(), []);
+
+  const [tab, setTab] = useState<TabKey>("operacao");
+  const [mode, setMode] = useState<NetworkMode>("auto");
+  const [browserOnline, setBrowserOnline] = useState<boolean>(true);
+
+  const [titulo, setTitulo] = useState("");
+  const [descricao, setDescricao] = useState("");
+  const [filtro, setFiltro] = useState("");
+
+  const [fila, setFila] = useState<FilaItem[]>([]);
+  const [remotos, setRemotos] = useState<RegistoRemoto[]>([]);
+  const [estado, setEstado] = useState("A iniciar...");
+  const [dbHealth, setDbHealth] = useState<"checking" | "ok" | "missing_env" | "error">("checking");
+  const [syncing, setSyncing] = useState(false);
+
+  const [briefing, setBriefing] = useState("");
+  const [planoGerado, setPlanoGerado] = useState("");
+  const [planosHistorico, setPlanosHistorico] = useState<PlanoLocal[]>([]);
+  const [gerando, setGerando] = useState(false);
+
+  const effectiveOnline =
+    mode === "online" ? true : mode === "offline" ? false : browserOnline;
+
+  const redeLabel =
+    mode === "auto"
+      ? effectiveOnline
+        ? "Auto (Online)"
+        : "Auto (Offline)"
+      : mode === "online"
+      ? "Forçado Online"
+      : "Forçado Offline";
+
+  const pendentesCount = useMemo(
+    () => fila.filter((i) => i.status !== "synced").length,
+    [fila]
+  );
+
+  const filaFiltrada = useMemo(() => {
+    const q = filtro.trim().toLowerCase();
+    if (!q) return fila;
+    return fila.filter(
+      (i) =>
+        i.titulo.toLowerCase().includes(q) ||
+        i.descricao.toLowerCase().includes(q) ||
+        i.status.toLowerCase().includes(q)
+    );
+  }, [fila, filtro]);
+
+  async function refreshFila() {
+    try {
+      const items = await getAllFilaItems();
+      items.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+      setFila(items);
+    } catch (err) {
+      setEstado(err instanceof Error ? err.message : "Erro ao ler fila local.");
+    }
+  }
+
+  async function fetchRemotos() {
+    if (!supabase || !effectiveOnline) return;
+    const { data, error } = await supabase
+      .from(TABLE_NAME)
+      .select("id, client_id, titulo, descricao, updated_at")
+      .order("updated_at", { ascending: false })
+      .limit(30);
+
+    if (error) {
+      setDbHealth("error");
+      setEstado(`Supabase: ${error.message}`);
+      return;
     }
 
-    checkSupabase()
-  }, [])
+    setDbHealth("ok");
+    setRemotos((data as RegistoRemoto[]) ?? []);
+  }
 
-  return (
-    <main style={{ fontFamily: 'system-ui', padding: '24px', maxWidth: 720, margin: '0 auto' }}>
-      <h1>XappsProiAtec</h1>
-      <p>
-        <strong>Estado:</strong> {message}
-      </p>
-      {status === 'connected' && (
-        <p>Projeto Supabase ligado e pronto para avançar com o Xproiatec 5.0.</p>
-      )}
-    </main>
-  )
-}
+  async function sincronizarFila(force = false) {
+    if (syncing) return;
+    if (!supabase) {
+      setDbHealth("missing_env");
+      setEstado("Configure NEXT_PUBLIC_SUPABASE_URL e ANON_KEY na Vercel.");
+      return;
+    }
+    if (!effectiveOnline && !force) {
+      setEstado("Sem ligação ativa — itens mantidos na fila offline.");
+      return;
+    }
+
+    setSyncing(true);
+    try {
+      const items = await getAllFilaItems();
+      const paraEnviar = items.filter((i) => i.status !== "synced");
+
+      let enviados = 0;
+      let falhas = 0;
+
+      for (const item of paraEnviar) {
+        const { error } = await supabase.from(TABLE_NAME).upsert(
+          {
+            client_id: item.client_id,
+            titulo: item.titulo,
+            descricao: item.descricao,
+            updated_at: item.updated_at,
+          },
+          { onConflict: "client_id" }
+        );
+
+        if (error) {
+          falhas += 1;
+          await putFilaItem({
+            
