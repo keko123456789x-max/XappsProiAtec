@@ -254,6 +254,25 @@ export default function XproiatecHome() {
     lastError: error.message,
     updated_at: new Date().toISOString(),
   });
-}
+}        } else {
+          enviados += 1;
+          await putFilaItem({
+            ...item,
+            status: "synced",
+            lastError: undefined,
+            updated_at: new Date().toISOString(),
+          });
+        }
+      }
+      await refreshFila();
+      await fetchRemotos();
+      setEstado(`Sincronização concluída: ${enviados} enviados, ${falhas} falhas.`);
+    } catch (err) {
+      setEstado(err instanceof Error ? err.message : "Erro ao sincronizar fila.");
+    } finally {
+      setSyncing(false);
+    }
+  }
+
 
             
