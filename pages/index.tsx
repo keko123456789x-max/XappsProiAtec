@@ -247,6 +247,13 @@ export default function XproiatecHome() {
         );
 
         if (error) {
-          falhas += 1;
-          await putFilaItem({
+  falhas += 1;
+  await putFilaItem({
+    ...item,
+    status: "error",
+    lastError: error.message,
+    updated_at: new Date().toISOString(),
+  });
+}
+
             
