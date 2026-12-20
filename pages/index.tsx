@@ -259,7 +259,6 @@ export default function XproiatecHome() {
           await putFilaItem({
             ...item,
             status: "synced",
-            lastError: undefined,
             updated_at: new Date().toISOString(),
           });
         }
