@@ -254,7 +254,7 @@ export default function XproiatecHome() {
     lastError: error.message,
     updated_at: new Date().toISOString(),
   });
-}        } else {
+ } else {
           enviados += 1;
           await putFilaItem({
             ...item,
