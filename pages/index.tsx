@@ -272,6 +272,15 @@ export default function XproiatecHome() {
       setSyncing(false);
     }
   }
+    return (
+      <main style={{ padding: 24, fontFamily: "sans-serif" }}>
+        <h1>Xproiatec</h1>
+        <p>{estado || "Aplicação pronta."}</p>
+      </main>
+    );
+  }
+
+  export default XproiatecHome;
 
 
             
