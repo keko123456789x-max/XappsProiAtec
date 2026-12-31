@@ -37,7 +37,11 @@ const PLANS_STORAGE_KEY = "xproiatec_planos_v1";
 
 const SOCIAL_LINKS = [
   { id: "meta-ads", label: "Meta Ads", url: "https://business.facebook.com/" },
-  { id: "google-ads", label: "Google Ads", url: "https://ads.google.com/ups/routing?source=206&subid=xs-ip-gemini-adlt" },
+  {
+    id: "google-ads",
+    label: "Google Ads",
+    url: "https://ads.google.com/ups/routing?source=206&subid=xs-ip-gemini-adlt",
+  },
   { id: "whatsapp", label: "WhatsApp", url: "https://wa.me/" },
   { id: "instagram", label: "Instagram", url: "https://www.instagram.com/" },
 ];
@@ -128,7 +132,7 @@ function loadPlanosLocal(): PlanoLocal[] {
   }
 }
 
-function savePlanosLocal(planos: PlanoLocal[]) {
+function savePlanosLocal(planos: PlanoLocal[]): void {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(PLANS_STORAGE_KEY, JSON.stringify(planos.slice(0, 20)));
@@ -151,7 +155,9 @@ export default function XproiatecHome() {
   const [fila, setFila] = useState<FilaItem[]>([]);
   const [remotos, setRemotos] = useState<RegistoRemoto[]>([]);
   const [estado, setEstado] = useState("A iniciar...");
-  const [dbHealth, setDbHealth] = useState<"checking" | "ok" | "missing_env" | "error">("checking");
+  const [dbHealth, setDbHealth] = useState<"checking" | "ok" | "missing_env" | "error">(
+    "checking"
+  );
   const [syncing, setSyncing] = useState(false);
 
   const [briefing, setBriefing] = useState("");
@@ -223,7 +229,7 @@ export default function XproiatecHome() {
       return;
     }
     if (!effectiveOnline && !force) {
-      setEstado("Sem ligação ativa — itens mantidos na fila offline.");
+      setEstado("Sem ligação ativa - itens mantidos na fila offline.");
       return;
     }
 
@@ -247,14 +253,14 @@ export default function XproiatecHome() {
         );
 
         if (error) {
-  falhas += 1;
-  await putFilaItem({
-    ...item,
-    status: "error",
-    lastError: error.message,
-    updated_at: new Date().toISOString(),
-  });
- } else {
+          falhas += 1;
+          await putFilaItem({
+            ...item,
+            status: "error",
+            lastError: error.message,
+            updated_at: new Date().toISOString(),
+          });
+        } else {
           enviados += 1;
           await putFilaItem({
             ...item,
@@ -263,6 +269,7 @@ export default function XproiatecHome() {
           });
         }
       }
+
       await refreshFila();
       await fetchRemotos();
       setEstado(`Sincronização concluída: ${enviados} enviados, ${falhas} falhas.`);
@@ -272,15 +279,124 @@ export default function XproiatecHome() {
       setSyncing(false);
     }
   }
-    return (
-      <main style={{ padding: 24, fontFamily: "sans-serif" }}>
-        <h1>Xproiatec</h1>
-        <p>{estado || "Aplicação pronta."}</p>
-      </main>
-    );
-  }
 
-  
+  useEffect(() => {
+    setBrowserOnline(typeof navigator === "undefined" ? true : navigator.onLine);
+    setPlanosHistorico(loadPlanosLocal());
+    refreshFila();
+  }, []);
 
+  useEffect(() => {
+    if (!supabase) {
+      setDbHealth("missing_env");
+    } else if (effectiveOnline) {
+      fetchRemotos();
+    }
+  }, [supabase, effectiveOnline]);
 
-            
+  return (
+    <main style={{ padding: 24, fontFamily: "sans-serif" }}>
+      <h1>Xproiatec</h1>
+      <p>{estado || "Aplicação pronta."}</p>
+      <p>
+        Rede: {redeLabel} · Aba: {tab} · Pendentes: {pendentesCount} · Remotos:{" "}
+        {remotos.length} · Planos: {planosHistorico.length} · Gerando:{" "}
+        {gerando ? "sim" : "não"}
+      </p>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button type="button" onClick={() => setTab("operacao")}>
+          Operação
+        </button>
+        <button type="button" onClick={() => setTab("estudio")}>
+          Estúdio
+        </button>
+        <button type="button" onClick={() => setTab("matriz")}>
+          Matriz
+        </button>
+        <button type="button" onClick={() => setMode("auto")}>
+          Auto
+        </button>
+        <button type="button" onClick={() => setMode("online")}>
+          Online
+        </button>
+        <button type="button" onClick={() => setMode("offline")}>
+          Offline
+        </button>
+        <button type="button" onClick={() => sincronizarFila(true)} disabled={syncing}>
+          {syncing ? "A sincronizar..." : "Sincronizar"}
+        </button>
+      </div>
+      <div style={{ marginTop: 12 }}>
+        <input
+          value={titulo}
+          onChange={(e) => setTitulo(e.target.value)}
+          placeholder="Título"
+        />
+        <input
+          value={descricao}
+          onChange={(e) => setDescricao(e.target.value)}
+          placeholder="Descrição"
+        />
+        <input
+          value={filtro}
+          onChange={(e) => setFiltro(e.target.value)}
+          placeholder="Filtrar"
+        />
+        <input
+          value={briefing}
+          onChange={(e) => setBriefing(e.target.value)}
+          placeholder="Briefing"
+        />
+        <button
+          type="button"
+          onClick={async () => {
+            setGerando(true);
+            const novo: FilaItem = {
+              client_id: generateClientId(),
+              titulo: titulo.trim() || "Registo sem título",
+              descricao: descricao.trim(),
+              updated_at: new Date().toISOString(),
+              status: "pending",
+            };
+            await putFilaItem(novo);
+            await refreshFila();
+            const plano: PlanoLocal = {
+              id: generateClientId("pln"),
+              briefing: briefing.trim() || novo.titulo,
+              resultado: planoGerado || "Plano local registado.",
+              origem: "local",
+              created_at: new Date().toISOString(),
+            };
+            const atualizados = [plano, ...planosHistorico];
+            setPlanosHistorico(atualizados);
+            savePlanosLocal(atualizados);
+            setPlanoGerado(plano.resultado);
+            setGerando(false);
+          }}
+        >
+          Guardar
+        </button>
+      </div>
+      <p>
+        Estado DB: {dbHealth} · Fila filtrada: {filaFiltrada.length} · Módulos:{" "}
+        {ROADMAP_MODULES.length} · Canais: {SOCIAL_LINKS.length}
+      </p>
+      <ul>
+        {filaFiltrada.map((item) => (
+          <li key={item.client_id}>
+            {item.titulo} ({item.status}){" "}
+            <button
+              type="button"
+              onClick={async () => {
+                await deleteFilaItem(item.client_id);
+                await refreshFila();
+              }}
+            >
+              Remover
+            </button>
+          </li>
+        ))}
+      </ul>
+    </main>
+  );
+}
