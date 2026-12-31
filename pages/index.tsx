@@ -280,7 +280,7 @@ export default function XproiatecHome() {
     );
   }
 
-  export default XproiatecHome;
+  
 
 
             
